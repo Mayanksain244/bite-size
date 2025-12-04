@@ -12,9 +12,34 @@ type VideoItem = {
 };
 
 const staticVideos: VideoItem[] = [
-  { id: 1, title: "Intro to Python in 60 sec", youtubeId: "kqtD5dpn9C8" },
-  { id: 2, title: "What is Machine Learning?", youtubeId: "Gv9_4yMHFhI" },
-  { id: 3, title: "Git Basics in 1 minute", youtubeId: "2ReR1YJrNOM" },
+  {
+    id: 1,
+    title: "Python Lists in 60 sec",
+    youtubeId: "Qv7J81HyjYo", // https://www.youtube.com/shorts/Qv7J81HyjYo
+    tags: ["python", "lists", "basics"],
+    courseName: "Python Course",
+  },
+  {
+    id: 2,
+    title: "Python Loops in 60 sec",
+    youtubeId: "fr856M1Xdh0", // https://www.youtube.com/shorts/fr856M1Xdh0
+    tags: ["python", "loops", "beginner"],
+    courseName: "Python Course",
+  },
+  {
+    id: 3,
+    title: "What is Machine Learning?",
+    youtubeId: "BIfhY3U7FMg",
+    tags: ["machine learning", "ml", "intro"],
+    courseName: "Machine Learning Course",
+  },
+  {
+    id: 4,
+    title: "Intro to Python in 60 sec",
+    youtubeId: "tQw4GdQanjs",  // https://www.youtube.com/shorts/tQw4GdQanjs
+    tags: ["python", "intro"],
+    courseName: "Python Course",
+  },
 ];
 
 const SAVED_STATE_KEY = "savedState";
@@ -27,6 +52,7 @@ type Insights = {
 
 export default function Home() {
   const [videos, setVideos] = useState<VideoItem[]>([]);
+  const [orderedVideos, setOrderedVideos] = useState<VideoItem[]>([]);
   const [liked, setLiked] = useState<Record<number, boolean>>({});
   const [saved, setSaved] = useState<Record<number, boolean>>({});
   const [completed, setCompleted] = useState<Record<number, boolean>>({});
@@ -40,12 +66,10 @@ export default function Home() {
   >({});
 
   useEffect(() => {
-    // load from localStorage (uploaded by creator)
-    const existing =
-      typeof window !== "undefined"
-        ? localStorage.getItem("uploadedVideos")
-        : null;
+    if (typeof window === "undefined") return;
 
+    // 1) load uploaded videos
+    const existing = localStorage.getItem("uploadedVideos");
     let uploaded: VideoItem[] = [];
 
     if (existing) {
@@ -63,32 +87,69 @@ export default function Home() {
       }
     }
 
-    // combine uploaded + static
-    setVideos([...uploaded, ...staticVideos]);
+    const allVideos: VideoItem[] = [...uploaded, ...staticVideos];
 
-    if (typeof window !== "undefined") {
-      // load saved state
-      const savedRaw = localStorage.getItem(SAVED_STATE_KEY);
-      if (savedRaw) {
-        try {
-          const parsedSaved = JSON.parse(savedRaw);
-          setSaved(parsedSaved);
-        } catch (err) {
-          console.error("Failed to parse savedState:", err);
-        }
-      }
+    // 2) load saved + completed state from localStorage (for initial ranking)
+    let savedMap: Record<number, boolean> = {};
+    let completedMap: Record<number, boolean> = {};
 
-      // load completed state
-      const completedRaw = localStorage.getItem(COMPLETED_STATE_KEY);
-      if (completedRaw) {
-        try {
-          const parsedCompleted = JSON.parse(completedRaw);
-          setCompleted(parsedCompleted);
-        } catch (err) {
-          console.error("Failed to parse completedState:", err);
-        }
+    const savedRaw = localStorage.getItem(SAVED_STATE_KEY);
+    if (savedRaw) {
+      try {
+        savedMap = JSON.parse(savedRaw);
+      } catch (err) {
+        console.error("Failed to parse savedState:", err);
       }
     }
+
+    const completedRaw = localStorage.getItem(COMPLETED_STATE_KEY);
+    if (completedRaw) {
+      try {
+        completedMap = JSON.parse(completedRaw);
+      } catch (err) {
+        console.error("Failed to parse completedState:", err);
+      }
+    }
+
+    // 3) compute initial recommendation order ONCE (based on saved/completed + tags)
+    const score = (video: VideoItem): number => {
+      let s = 0;
+
+      const isSavedInit = savedMap[video.id];
+      const isCompletedInit = completedMap[video.id];
+
+      // Saved but not completed → high priority
+      if (isSavedInit && !isCompletedInit) s += 10;
+
+      // Completed → push a bit down
+      if (isCompletedInit) s -= 3;
+
+      // tags-based boost using *initial* saved/completed
+      if (video.tags && video.tags.length > 0) {
+        const preferredTags = new Set<string>();
+
+        allVideos.forEach((v) => {
+          if (!v.tags) return;
+          if (savedMap[v.id] || completedMap[v.id]) {
+            v.tags.forEach((t) => preferredTags.add(t));
+          }
+        });
+
+        video.tags.forEach((t) => {
+          if (preferredTags.has(t)) s += 2;
+        });
+      }
+
+      return s;
+    };
+
+    const ordered = [...allVideos].sort((a, b) => score(b) - score(a));
+
+    // 4) save into state
+    setVideos(allVideos);
+    setSaved(savedMap);
+    setCompleted(completedMap);
+    setOrderedVideos(ordered);
   }, []);
 
   const toggleLike = (id: number) => {
@@ -109,6 +170,7 @@ export default function Home() {
         localStorage.setItem(SAVED_STATE_KEY, JSON.stringify(updated));
       }
 
+      // order stays same until refresh
       return updated;
     });
   };
@@ -124,11 +186,12 @@ export default function Home() {
         localStorage.setItem(COMPLETED_STATE_KEY, JSON.stringify(updated));
       }
 
+      // order stays same until refresh
       return updated;
     });
   };
 
-  // Click handler that opens/close + fetches AI insights from API
+  // Click handler that opens/closes + fetches AI insights from API (with caching)
   const handleInsightsClick = async (video: VideoItem) => {
     const id = video.id;
     const isCurrentlyOpen = insightsOpen[id] || false;
@@ -177,54 +240,7 @@ export default function Home() {
     }
   };
 
-  // --- Simple "AI" relevance scoring based on interactions ---
-  const getScore = (video: VideoItem): number => {
-    let score = 0;
-
-    const isSaved = saved[video.id];
-    const isCompleted = completed[video.id];
-    const isLiked = liked[video.id];
-
-    // Saved but not completed = highest priority
-    if (isSaved && !isCompleted) {
-      score += 10;
-    }
-
-    // Completed = push down a bit
-    if (isCompleted) {
-      score -= 3;
-    }
-
-    // Small positive for liked
-    if (isLiked) {
-      score += 1;
-    }
-
-    // tags-based boost: if any tag appears in other saved/completed videos
-    if (video.tags && video.tags.length > 0) {
-      const preferredTags = new Set<string>();
-
-      videos.forEach((v) => {
-        if (!v.tags) return;
-        if (saved[v.id] || completed[v.id]) {
-          v.tags.forEach((t) => preferredTags.add(t));
-        }
-      });
-
-      video.tags.forEach((t) => {
-        if (preferredTags.has(t)) {
-          score += 2; // strong boost for similar topics
-        }
-      });
-    }
-
-    return score;
-  };
-
-  const orderedVideos = [...videos].sort(
-    (a, b) => getScore(b) - getScore(a)
-  );
-
+  // Tag filter is applied on top of the *fixed* orderedVideos
   const normalizedFilter = tagFilter.trim().toLowerCase();
 
   const filteredVideos = normalizedFilter
@@ -268,7 +284,7 @@ export default function Home() {
               <div className="flex-1">
                 <iframe
                   className="w-full h-full"
-                  src={`https://www.youtube.com/embed/${video.youtubeId}`}
+                  src={`https://www.youtube.com/embed/${video.youtubeId}?controls=1&modestbranding=1&rel=0&playsinline=1`}
                   title={video.title}
                   allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                 ></iframe>
